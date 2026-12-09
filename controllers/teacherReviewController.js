@@ -105,7 +105,17 @@ export const getStudentResultReview = async (req, res) => {
     const gridFilter = { className: classRegex, term, session };
     if (targetCampus) gridFilter.campus = targetCampus;
 
-    const grids = await GradingGrid.find(gridFilter).lean();
+    const rawGrids = await GradingGrid.find(gridFilter).lean();
+
+    // Ignore subject grids not offered/graded for this class & campus (where every student has 0)
+    const grids = rawGrids.filter((grid) =>
+      (grid.studentsScores || []).some((s) => {
+        const t = Number(s.totalScore) || (
+          (Number(s.ca1) || 0) + (Number(s.ca2) || 0) + (Number(s.project) || 0) + (Number(s.exam) || 0)
+        );
+        return t > 0;
+      })
+    );
 
     let studentSubjectScores = [];
     let totalScoreSum = 0;

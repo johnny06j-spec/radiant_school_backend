@@ -106,7 +106,17 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
   };
   if (targetCampus) currentQuery.campus = targetCampus;
 
-  const currentGrids = await GradingGrid.find(currentQuery).lean();
+  const rawCurrentGrids = await GradingGrid.find(currentQuery).lean();
+
+  // Only include subject grids where at least one student in this class/campus has a recorded score > 0
+  const currentGrids = rawCurrentGrids.filter((grid) =>
+    (grid.studentsScores || []).some((s) => {
+      const t = Number(s.totalScore) || (
+        (Number(s.ca1) || 0) + (Number(s.ca2) || 0) + (Number(s.project) || 0) + (Number(s.exam) || 0)
+      );
+      return t > 0;
+    })
+  );
 
   let subjects = [];
   let cumulativeSum = 0;
