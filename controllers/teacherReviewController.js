@@ -31,6 +31,22 @@ const calculateGradeAndRemark = (score, isPrimary = false) => {
   }
 };
 
+// Helper to ensure SSS classes ignore unoffered (0-score) subjects
+const sanitizeSSSSubjects = (subjects = [], className = '', isPrimary = false) => {
+  const isSSS = /^SSS/i.test(className.trim());
+  if (!isSSS) return null;
+
+  const validSubjects = subjects.filter((s) => Number(s.total ?? s.totalScore ?? 0) > 0);
+  const sum = validSubjects.reduce(
+    (acc, s) => acc + (Number(s.averageScore ?? s.total ?? s.totalScore) || 0),
+    0
+  );
+  const overallAverage = validSubjects.length > 0 ? Math.round((sum / validSubjects.length) * 100) / 100 : 0;
+  const overallGrade = calculateGradeAndRemark(overallAverage, isPrimary).grade;
+
+  return { subjects: validSubjects, overallAverage, overallGrade };
+};
+
 /**
  * @route   GET /api/teachers/review-single
  * @desc    Fetch aggregated scores for Ready Results along with student metadata (Campus Aware)
@@ -46,6 +62,7 @@ export const getStudentResultReview = async (req, res) => {
     const cleanClass = className ? className.trim() : '';
     const classRegex = new RegExp(`^${cleanClass.replace(/\s+/g, '\\s*')}$`, 'i');
     const isPrimary = PRIMARY_CLASSES.some(c => c.toLowerCase() === cleanClass.toLowerCase());
+    const isSSS = /^SSS/i.test(cleanClass);
 
     const studentDoc = await Student.findById(studentId).lean().catch(() => null);
     const targetNormName = normalizeName(studentDoc?.name || '');
@@ -78,7 +95,9 @@ export const getStudentResultReview = async (req, res) => {
 
         if (matchingPrevCell) {
           const prevScore = Number(matchingPrevCell.averageScore ?? matchingPrevCell.totalScore) || 0;
-          prevGridsMap[pg.subjectName.trim().toUpperCase()] = prevScore;
+          if (!isSSS || prevScore > 0) {
+            prevGridsMap[pg.subjectName.trim().toUpperCase()] = prevScore;
+          }
         }
       });
     }
@@ -112,6 +131,11 @@ export const getStudentResultReview = async (req, res) => {
           (Number(studentCell.project) || 0) + 
           (Number(studentCell.exam) || 0)
         );
+
+        // Skip unoffered subjects (totalScore === 0) for SSS classes
+        if (isSSS && currentTotal <= 0) {
+          return;
+        }
 
         const subjectKey = grid.subjectName.trim().toUpperCase();
         let exactBF = Number(studentCell.broughtForward) || 0;
@@ -215,6 +239,7 @@ export const saveResultReview = async (req, res) => {
     const displayAdm = studentDoc?.admissionNo || studentDoc?.registrationNo || 'N/A';
     const cleanClass = className ? className.trim() : '';
     const targetCampus = campus || studentDoc?.campus || 'Emerald Campus';
+    const isPrimary = PRIMARY_CLASSES.some(c => c.toLowerCase() === cleanClass.toLowerCase());
 
     // Run the central calculation engine to compute canonical subjects, brought-forward scores, and overall average
     const computedData = await buildStudentResultSubjects({
@@ -225,6 +250,11 @@ export const saveResultReview = async (req, res) => {
       session: session.trim(),
       campus: targetCampus
     });
+
+    const sssOverride = sanitizeSSSSubjects(computedData.subjects, cleanClass, isPrimary);
+    const finalSubjects = sssOverride ? sssOverride.subjects : computedData.subjects;
+    const finalAverage = sssOverride ? sssOverride.overallAverage : computedData.overallAverage;
+    const finalGrade = sssOverride ? sssOverride.overallGrade : computedData.overallGrade;
 
     const updatedReview = await ResultReview.findOneAndUpdate(
       { studentId, term: term.trim(), session: session.trim() },
@@ -243,9 +273,9 @@ export const saveResultReview = async (req, res) => {
           teacherRemark,
           status: newStatus,
           rejectionReason: '',
-          subjects: computedData.subjects,
-          overallAverage: computedData.overallAverage,
-          overallGrade: computedData.overallGrade,
+          subjects: finalSubjects,
+          overallAverage: finalAverage,
+          overallGrade: finalGrade,
           teacherSubmittedAt: submitAction === 'SUBMIT' ? new Date() : undefined
         }
       },
@@ -287,6 +317,7 @@ export const submitBatchClassResults = async (req, res) => {
 
     const cleanClass = className.trim();
     const classRegex = new RegExp(`^${cleanClass.replace(/\s+/g, '\\s*')}$`, 'i');
+    const isPrimary = PRIMARY_CLASSES.some(c => c.toLowerCase() === cleanClass.toLowerCase());
 
     const studentFilter = {
       $or: [{ currentClass: classRegex }, { assignedClass: classRegex }]
@@ -316,6 +347,11 @@ export const submitBatchClassResults = async (req, res) => {
         campus: studentCampus
       });
 
+      const sssOverride = sanitizeSSSSubjects(computedData.subjects, cleanClass, isPrimary);
+      const finalSubjects = sssOverride ? sssOverride.subjects : computedData.subjects;
+      const finalAverage = sssOverride ? sssOverride.overallAverage : computedData.overallAverage;
+      const finalGrade = sssOverride ? sssOverride.overallGrade : computedData.overallGrade;
+
       await ResultReview.findOneAndUpdate(
         { studentId: s._id, term: term.trim(), session: session.trim() },
         {
@@ -329,9 +365,9 @@ export const submitBatchClassResults = async (req, res) => {
             term: term.trim(),
             session: session.trim(),
             status: 'Submitted',
-            subjects: computedData.subjects,
-            overallAverage: computedData.overallAverage,
-            overallGrade: computedData.overallGrade,
+            subjects: finalSubjects,
+            overallAverage: finalAverage,
+            overallGrade: finalGrade,
             teacherSubmittedAt: new Date(),
             rejectionReason: ''
           }

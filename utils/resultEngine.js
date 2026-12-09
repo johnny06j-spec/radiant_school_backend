@@ -40,9 +40,10 @@ export const calculateGradeAndRemark = (score, isPrimary = false) => {
 /**
  * Builds the canonical calculated subject list with CUM B.F and overall averages
  */
-export const buildStudentResultSubjects = async ({ studentId, studentDoc, className, term, session }) => {
+export const buildStudentResultSubjects = async ({ studentId, studentDoc, className, term, session, campus }) => {
   const cleanClass = (className || studentDoc?.currentClass || '').trim();
   const isPrimary = PRIMARY_CLASSES.some(c => c === cleanClass.toUpperCase());
+  const isSSS = /^SSS/i.test(cleanClass);
   const classRegex = new RegExp(`^${cleanClass.replace(/\s+/g, '\\s*')}$`, 'i');
   const normalizedTerm = (term || '').trim().toUpperCase();
   const isFirstTerm = normalizedTerm === 'FIRST TERM' || normalizedTerm === '1ST TERM';
@@ -52,6 +53,7 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
     student = await Student.findById(studentId).lean().catch(() => null);
   }
 
+  const targetCampus = campus || student?.campus;
   const studentAdm = (student?.admissionNo || student?.registrationNo || '').toString().trim().toUpperCase();
   const studentTargetName = normalizeName(student?.name || `${student?.surname || ''} ${student?.firstName || ''}`);
 
@@ -62,10 +64,13 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
       ? /second|2nd/i 
       : /first|1st/i;
 
-    const priorGrids = await GradingGrid.find({
+    const priorQuery = {
       term: priorTermRegex,
       session: session.trim()
-    }).lean();
+    };
+    if (targetCampus) priorQuery.campus = targetCampus;
+
+    const priorGrids = await GradingGrid.find(priorQuery).lean();
 
     priorGrids.forEach(pg => {
       const match = pg.studentsScores?.find(s => {
@@ -84,6 +89,9 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
         const total = Number(match.totalScore) || (
           (Number(match.ca1) || 0) + (Number(match.ca2) || 0) + (Number(match.project) || 0) + (Number(match.exam) || 0)
         );
+        // Ignore unoffered (0-score) SSS subjects so they never carry forward
+        if (isSSS && total <= 0) return;
+
         const subKey = normalizeSubjectName(pg.subjectName);
         if (subKey) prevScoresMap[subKey] = total;
       }
@@ -91,11 +99,14 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
   }
 
   // 2. Fetch Current Term Scores from GradingGrids
-  const currentGrids = await GradingGrid.find({
+  const currentQuery = {
     className: classRegex,
     term: new RegExp(`^${term.trim()}$`, 'i'),
     session: session.trim()
-  }).lean();
+  };
+  if (targetCampus) currentQuery.campus = targetCampus;
+
+  const currentGrids = await GradingGrid.find(currentQuery).lean();
 
   let subjects = [];
   let cumulativeSum = 0;
@@ -119,6 +130,11 @@ export const buildStudentResultSubjects = async ({ studentId, studentDoc, classN
       const proj = Number(cell.project) || 0;
       const exam = Number(cell.exam) || 0;
       const total = Number(cell.totalScore) || (test1 + test2 + proj + exam);
+
+      // Ignore unoffered (0-score) subjects for SSS classes
+      if (isSSS && total <= 0) {
+        return;
+      }
 
       const subKey = normalizeSubjectName(grid.subjectName);
       let bf = Number(cell.broughtForward) || prevScoresMap[subKey] || 0;
